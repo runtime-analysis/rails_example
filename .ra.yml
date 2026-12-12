@@ -1,0 +1,3 @@
+# Methods of this app that leave the process. Billing::Bank stands in for a request to the bank.
+boundaries:
+  - "Billing::Bank#settled?"

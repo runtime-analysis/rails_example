@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  # Nothing here changes when a new gem or a new ra is released, so a weekly run is what meets them.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  install-record-ask:
+    name: Install, record and ask
+    runs-on: ubuntu-latest
+    env:
+      RA_SERVER: "off"
+      RA_TELEMETRY: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the gems, the recorder among them
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          # .ruby-version names a patch release, and a runner image carries only each series' newest.
+          ruby-version: "3.4"
+          bundler-cache: true
+      - name: Install ra
+        run: |
+          curl -fsSL https://www.runtimeanalyz.ing/install.sh | RA_SETUP=0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Record the specs and the traffic
+        run: bin/record
+      - name: Ask ra the README's questions
+        env:
+          RA_LICENCE: ${{ secrets.RA_LICENCE }}
+          FROM_A_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ -z "$RA_LICENCE" ] && [ "$FROM_A_FORK" = "true" ]; then
+            echo "::notice::A pull request from a fork is given no licence, so ra was not asked. The gem installed and recorded."
+            exit 0
+          fi
+          bin/verify

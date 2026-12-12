@@ -1,0 +1,19 @@
+# The five free tools, each with one line of what it answers about this app's recording.
+# bin/verify asks ra each one and fails unless the answer holds `expect` as a whole line.
+# The recorder gem's README quotes the same commands and lines.
+- tool: where_nil_comes_from
+  args: ["Curriculum#next_after"]
+  expect: "  1 of 1 unwound with NoMethodError in Scheduler#advance (app/models/scheduler.rb:13)"
+- tool: verify_mock
+  args: [spec/models/enrollment_spec.rb]
+  expect: "  the real one returns an Array whose elements receive #unlocked?, #title"
+  exit: 1
+- tool: what_calls
+  args: ["Finance::Accounts#debit"]
+  expect: "  Transfer#call                  app/services/transfer.rb:9           5  via public_send"
+- tool: what_it_receives
+  args: ["Report#summary_line"]
+  expect: "    classes   Book 65 · RSpec::Mocks::InstanceVerifyingDouble 1"
+- tool: who_actually_answered
+  args: ["app/billing/billing/checkout.rb:15"]
+  expect: "never answered here    Mailer::Legacy, SlackNotifier, SmsNotifier"

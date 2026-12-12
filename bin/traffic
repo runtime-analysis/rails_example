@@ -1,0 +1,49 @@
+#!/usr/bin/env ruby
+# Drives realistic traffic through the app in-process, with no server and no network, so a
+# recording gets request- and job-stamped call trees next to the spec-stamped ones. Run it with
+# RUNTIME_ANALYSIS_ENABLED=1 (bin/record does) after db:seed.
+APP_PATH = File.expand_path("../config/application", __dir__)
+require_relative "../config/boot"
+require_relative "../config/environment"
+
+ActionController::Base.allow_forgery_protection = false
+session = ActionDispatch::Integration::Session.new(Rails.application)
+session.host! "example.test"
+
+def hit(session, verb, path, **params)
+  session.public_send(verb, path, **params)
+  raise "#{verb.upcase} #{path} -> #{session.response.status}" unless session.response.successful?
+end
+
+students = Student.order(:id).to_a
+accounts = Account.order(:id).to_a
+orders = Order.order(:id).to_a
+subscriptions = Subscription.order(:id).to_a
+
+students.first(30).each { |student| hit(session, :get, "/dashboard/#{student.id}") }
+orders.first(50).cycle.first(50).each { |order| hit(session, :post, "/checkouts", params: { order_id: order.id }) }
+accounts.each { |account| hit(session, :get, "/reports/#{account.id}/quarterly") }
+accounts.first(10).each { |account| hit(session, :get, "/api/quotes/#{account.invoices.first.id}") }
+students.first(12).each { |student| hit(session, :patch, "/progress/#{student.current_enrollment.id}") }
+subscriptions.first(5).each { |subscription| hit(session, :post, "/subscriptions/#{subscription.id}/cancel") }
+accounts.drop(5).first(3).each { |account| hit(session, :delete, "/admin/invoices/#{account.invoices.last.id}") }
+
+subscriptions.drop(5).first(8).each { |subscription| RenewalJob.perform_now(subscription.id) }
+NightlyFeesJob.perform_now
+
+accounts.first(4).each { |account| Transfer.new(account, Money.from_pennies(500), direction: :debit).call }
+
+# A NoMethodError inside a request comes back as a 500, as it would from a server.
+nil_hits = 0
+Enrollment.order(:id).each do |enrollment|
+  status = session.patch("/enrollments/#{enrollment.id}/advance")
+  nil_hits += 1 if status == 500
+end
+
+begin
+  Finance::Accounts.new.debit(Account.last, Money.from_pennies(10_000), memo: "over the limit")
+rescue Finance::InsufficientFunds
+  nil
+end
+
+puts "traffic done: #{students.size} students, #{orders.size} orders, #{nil_hits} advances raised on nil"

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Produces a fresh recording under tmp/runtime_analysis: the spec suite (spec-stamped trees) and
+# then bin/traffic against seeded development data (request- and job-stamped trees).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+out="${RUNTIME_ANALYSIS_OUTPUT:-tmp/runtime_analysis}"
+rm -rf "$out"
+mkdir -p "$out"
+
+bundle exec ruby -e 'require "runtime_analysis/native"; exit RuntimeAnalysis::Native.loaded?' 2>/dev/null || {
+  echo "record: the runtime_analysis extension is not built; gem install runtime_analysis needs a C compiler and make" >&2
+  exit 1
+}
+
+echo "== specs =="
+# Not db:prepare: it seeds a database it has just created, the seed rows stay for good, and the
+# specs then record more calls on that checkout than on one whose test database was made empty.
+bin/rails db:test:prepare >/dev/null
+RAILS_ENV=test RUNTIME_ANALYSIS_ENABLED=1 RUNTIME_ANALYSIS_LABEL=suite RUNTIME_ANALYSIS_OUTPUT="$out" bundle exec rspec
+
+echo "== probes =="
+# Two methods are recorded again from the examples that reach them, with what each is given and
+# returns fingerprinted: the values that tell a repeated call from a new one. The newer run of an
+# example replaces the older one when the recording is read.
+RAILS_ENV=test RUNTIME_ANALYSIS_ENABLED=1 RUNTIME_ANALYSIS_LABEL=probe RUNTIME_ANALYSIS_OUTPUT="$out" \
+  RUNTIME_ANALYSIS_PROBE='SettlementReport#status_of,Invoice#tax_rate' \
+  bundle exec rspec spec/services/settlement_report_spec.rb:4 spec/models/invoice_spec.rb:44
+
+echo "== traffic =="
+RAILS_ENV=development bin/rails db:prepare db:seed >/dev/null
+RAILS_ENV=development RUNTIME_ANALYSIS_ENABLED=1 RUNTIME_ANALYSIS_LABEL=traffic RUNTIME_ANALYSIS_OUTPUT="$out" bundle exec ruby bin/traffic
+
+echo "== recording =="
+files=$(ls "$out" | wc -l | tr -d ' ')
+rows=$(cat "$out"/* | wc -l | tr -d ' ')
+echo "$files files, $rows rows in $out"
+for op in 0:DICT 1:RECORD 2:RETURN 3:KWARGS 4:UNWIND 5:ENTRY; do
+  code="${op%%:*}"; name="${op##*:}"
+  printf '  %-7s %s\n' "$name" "$(grep -h "^\[$code," "$out"/* | wc -l | tr -d ' ')"
+done

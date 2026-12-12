@@ -1,0 +1,49 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Asks ra each question in verify.yml of the recording bin/record made, and fails unless the answer
+# holds the entry's `expect` as a whole line. `exit` is the status ra is expected to end with when
+# it is not 0: a tool exits 1 when its answer holds an error-level finding.
+#
+# RA names the binary to ask, `ra` on the PATH unless set. Exit status is the number of answers
+# that were not as expected.
+
+require "yaml"
+require "open3"
+
+ROOT = ENV.fetch("VERIFY_ROOT", File.expand_path("..", __dir__))
+RA = ENV.fetch("RA", "ra")
+RECORDING = ENV.fetch("RUNTIME_ANALYSIS_OUTPUT", File.join(ROOT, "tmp/runtime_analysis"))
+
+def shown(entry)
+  ["ra", entry.fetch("tool"), *entry.fetch("args").map(&:to_s)].join(" ")
+end
+
+def asked(entry)
+  # --text because ra prints JSON into a pipe, and the lines expected are the terminal's.
+  Open3.capture3({ "NO_COLOR" => "1" }, RA, entry.fetch("tool"), *entry.fetch("args").map(&:to_s),
+                 "--recording", RECORDING, "--root", ROOT, "--text", chdir: ROOT)
+rescue Errno::ENOENT
+  abort "verify: no #{RA} to ask; install it from https://www.runtimeanalyz.ing or set RA"
+end
+
+def problem_with(entry, out, status)
+  expected = entry.fetch("exit", 0)
+  if status.exitstatus != expected then "exited #{status.exitstatus.inspect}, expected #{expected}"
+  elsif !out.lines(chomp: true).include?(entry.fetch("expect")) then "did not print:\n#{entry.fetch("expect")}"
+  end
+end
+
+def indented(text) = text.lines.map { |line| "      #{line}" }.join
+
+unless File.directory?(RECORDING) && !Dir.empty?(RECORDING)
+  abort "verify: no recording at #{RECORDING}; run bin/record first"
+end
+
+failures = YAML.load_file(File.join(ROOT, "verify.yml")).count do |entry|
+  out, err, status = asked(entry)
+  problem = problem_with(entry, out, status)
+  puts problem ? "FAIL  #{shown(entry)}\n#{indented(problem)}\n    it answered:\n#{indented(out + err)}" : "ok    #{shown(entry)}"
+  problem
+end
+exit [failures, 255].min
